@@ -1083,6 +1083,8 @@ async function api(action, payload){
     return res || { error: "Tidak ada respons dari server. " + SP_FIX.umum };
   }
   // ---- mode lokal (tanpa Sheets) ----
+  if(action === "tambahKaryawan") return { ok:true, karyawan: payload.data };
+  if(action === "tambahCabang") return { ok:true, cabang: payload.nama };
   const now = new Date().toISOString().slice(0,19);
   if(action === "submitSuratTindakan"){
     const id = "SP-" + (STORAGE.suratTindakan.length + 1), kode = localKode();
@@ -1184,7 +1186,12 @@ function renderSPForm(){
       <div class="card" style="padding:20px;">
         <div class="section-title" style="margin-bottom:16px;"><span class="section-num">2</span>Data Karyawan yang Bersangkutan</div>
         <div class="sp-grid-2">
-          <div><label class="field-label">Nama Karyawan</label><div class="ac-wrap"><input type="text" id="sp_namaKaryawan" placeholder="Nama lengkap karyawan" autocomplete="off"><div class="ac-list" id="sp_namaKaryawan_ac"></div></div></div>
+          <div><label class="field-label">Nama Karyawan</label><div class="ac-wrap"><input type="text" id="sp_namaKaryawan" placeholder="Nama lengkap karyawan" autocomplete="off"><div class="ac-list" id="sp_namaKaryawan_ac"></div></div>
+            <div class="sp-reveal" id="spKaryawanBaru">
+              <div class="field-hint" style="margin:0 0 8px;">Nama ini belum ada di daftar. Lengkapi posisi, divisi, dan cabang, lalu simpan supaya bisa dipilih lagi nanti.</div>
+              <button type="button" class="btn btn-outline btn-sm" id="spKaryawanBaruBtn" onclick="spTambahKaryawan()">+ Simpan karyawan baru</button>
+            </div>
+            <div class="field-hint" id="spKaryawanInfo" role="status"></div></div>
           <div><label class="field-label">Posisi Karyawan</label><input type="text" id="sp_posisiKaryawan" placeholder="Jabatan karyawan"></div>
           <div><label class="field-label">Divisi Karyawan</label><input type="text" id="sp_divisiKaryawan" placeholder="Divisi / departemen karyawan"></div>
           <div>
@@ -1192,9 +1199,10 @@ function renderSPForm(){
             <select id="sp_cabang" onchange="spOnCabang()">
               <option value="" disabled selected>Pilih cabang</option>
               ${cabangOptions}
-              <option value="__other">Lainnya…</option>
+              <option value="__other">+ Tambah cabang baru…</option>
             </select>
-            <div class="sp-reveal" id="spCabangOther" style="margin-top:8px;"><input type="text" id="sp_cabangOther" placeholder="Tulis nama cabang lainnya"></div>
+            <div class="sp-reveal" id="spCabangOther" style="margin-top:8px;"><div style="display:flex;gap:8px;"><input type="text" id="sp_cabangOther" placeholder="Tulis nama cabang baru" style="flex:1;min-width:0;"><button type="button" class="btn btn-outline btn-sm" id="spCabangBaruBtn" onclick="spTambahCabang()">Simpan</button></div></div>
+            <div class="field-hint" id="spCabangInfo" role="status"></div>
           </div>
         </div>
 
@@ -1236,6 +1244,76 @@ function renderSPForm(){
 function spOnCabang(){
   document.getElementById("spCabangOther").classList.toggle("show", document.getElementById("sp_cabang").value === "__other");
 }
+
+/* ---------- TAMBAH KARYAWAN & CABANG BARU (disimpan ke Google Sheets) ---------- */
+const spRapi = (v) => String(v || "").replace(/\s+/g, " ").trim();
+const spSama = (a, b) => spRapi(a).toLowerCase() === spRapi(b).toLowerCase();
+
+// Gabungkan cabang ke daftar pilihan, termasuk dropdown yang sedang tampil
+function spGabungCabang(list){
+  const sel = document.getElementById("sp_cabang");
+  (list || []).map(spRapi).filter(Boolean).forEach(c => {
+    if(SP_CABANG_OPTIONS.some(x => spSama(x, c))) return;
+    SP_CABANG_OPTIONS.push(c);
+    if(sel) sel.insertBefore(new Option(c, c), sel.querySelector('option[value="__other"]'));
+  });
+}
+function spPilihCabang(nama){
+  spGabungCabang([nama]);
+  const sel = document.getElementById("sp_cabang");
+  if(!sel) return;
+  sel.value = SP_CABANG_OPTIONS.find(x => spSama(x, nama));
+  document.getElementById("sp_cabangOther").value = "";
+  spOnCabang();
+}
+function spInfo(id, msg){ const el = document.getElementById(id); if(el) el.textContent = msg; }
+
+async function spSimpanMaster(btnId, action, payload){
+  const btn = document.getElementById(btnId), label = btn.textContent;
+  btn.disabled = true; btn.textContent = "Menyimpan...";
+  const res = await api(action, payload);
+  btn.disabled = false; btn.textContent = label;
+  if(!res || !res.ok){ alert("Gagal menyimpan: " + ((res && res.error) || "coba lagi.")); return null; }
+  return res;
+}
+
+// true kalau cabang sudah tersimpan / memang sudah ada di daftar
+async function spTambahCabang(){
+  const input = document.getElementById("sp_cabangOther"), nama = spRapi(input.value);
+  if(!nama){ alert("Tulis dulu nama cabangnya."); input.focus(); return false; }
+  if(SP_CABANG_OPTIONS.some(x => spSama(x, nama))){ spPilihCabang(nama); spInfo("spCabangInfo", "Cabang ini sudah ada di daftar."); return true; }
+  const res = await spSimpanMaster("spCabangBaruBtn", "tambahCabang", { nama });
+  if(!res) return false;
+  spPilihCabang(res.cabang || nama);
+  spInfo("spCabangInfo", "Cabang tersimpan.");
+  return true;
+}
+
+function spCekKaryawanBaru(){
+  const el = document.getElementById("sp_namaKaryawan");
+  if(!el) return;
+  const nama = spRapi(el.value);
+  document.getElementById("spKaryawanBaru").classList.toggle("show", nama.length >= 3 && !EMPLOYEES.some(e => spSama(e.n, nama)));
+}
+
+async function spTambahKaryawan(){
+  const get = (id) => spRapi(document.getElementById(id).value);
+  for(const [id, label] of [["sp_namaKaryawan","Nama Karyawan"], ["sp_posisiKaryawan","Posisi Karyawan"], ["sp_divisiKaryawan","Divisi Karyawan"]]){
+    if(!get(id)){ alert("Mohon lengkapi: " + label); document.getElementById(id).focus(); return; }
+  }
+  if(!spGetCabang()){ alert("Mohon pilih atau isi Cabang."); document.getElementById("sp_cabang").focus(); return; }
+  const data = { n: get("sp_namaKaryawan"), j: get("sp_posisiKaryawan"), d: get("sp_divisiKaryawan") };
+  if(!confirm(`Simpan "${data.n}" (${data.j}, ${spGetCabang()}) ke daftar karyawan?`)) return;
+  if(document.getElementById("sp_cabang").value === "__other" && !(await spTambahCabang())) return;
+  data.p = spGetCabang();
+  const res = await spSimpanMaster("spKaryawanBaruBtn", "tambahKaryawan", { data });
+  if(!res) return;
+  const emp = res.karyawan || data;
+  if(!EMPLOYEES.some(e => spSama(e.n, emp.n))) EMPLOYEES.push(emp);
+  spCekKaryawanBaru();
+  spInfo("spKaryawanInfo", res.sudahAda ? "Nama ini sudah ada di database." : "Karyawan tersimpan.");
+}
+
 function spOnJenis(){
   const checked = document.querySelector('input[name="sp_jenis"]:checked');
   const v = checked ? checked.value : "";
@@ -1323,6 +1401,11 @@ function attachSPFormHandlers(){
     posisi: "sp_posisiKaryawan", divisi: "sp_divisiKaryawan",
     cabangSelect: "sp_cabang", cabangOtherInput: "sp_cabangOther", cabangRevealFn: "spOnCabang"
   });
+  document.getElementById("sp_namaKaryawan").addEventListener("input", () => { spInfo("spKaryawanInfo", ""); spCekKaryawanBaru(); });
+  // Setelah memilih dari daftar saran, nilai berubah tanpa event "input"
+  document.getElementById("sp_namaKaryawan").addEventListener("blur", spCekKaryawanBaru);
+  document.getElementById("sp_namaKaryawan_ac").addEventListener("mousedown", () => setTimeout(spCekKaryawanBaru, 0));
+  document.getElementById("sp_cabang").addEventListener("change", () => spInfo("spCabangInfo", ""));
   if(state.revisi) spFillForm(state.revisi.data);
 
   form.addEventListener("submit", async (e) => {
@@ -2609,10 +2692,20 @@ async function loadEmployees(){
     if(data && data.error) console.warn("Daftar karyawan:", data.error);
     if(data && Array.isArray(data.karyawan) && data.karyawan.length){
       EMPLOYEES = data.karyawan.filter(e => e && e.n);
+      spGabungCabang(EMPLOYEES.map(e => e.p));
+      spCekKaryawanBaru();
     }
   }catch(err){
     console.warn("Daftar karyawan dari Sheets gagal dimuat, pakai daftar cadangan.", err);
   }
+}
+
+// Cabang tambahan dari sheet "Master Cabang"
+async function loadCabang(){
+  if(!SHEETS_API_URL) return;
+  const data = await callServer("GET", { action: "cabang" }, null, 30000);
+  if(data && Array.isArray(data.cabang)) spGabungCabang(data.cabang);
+  else console.warn("Daftar cabang dari Sheets gagal dimuat, pakai daftar bawaan.", data && data.error);
 }
 
 (async function init(){
@@ -2626,6 +2719,7 @@ async function loadEmployees(){
     render();
   }
   loadEmployees();
+  loadCabang();
 })();
 </script>
 </body>
