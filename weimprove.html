@@ -136,6 +136,18 @@
   .notify-sent{font-size:11px;color:var(--ok);font-weight:600;display:flex;align-items:center;gap:5px;margin-bottom:5px;white-space:nowrap;}
   .notify-resend{font-size:10.5px;color:var(--muted);text-decoration:underline;cursor:pointer;background:none;border:none;padding:0;font-family:inherit;}
   .notify-resend:hover{color:var(--brand-600);}
+  /* Kirim notifikasi massal + label riwayat karyawan */
+  .bulk-bar{display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:12px 16px;margin-bottom:14px;}
+  .bulk-bar .bulk-info{flex:1;min-width:260px;font-size:12.5px;color:var(--ink-soft);}
+  .bulk-bar .bulk-info b{color:var(--ink);font-size:14px;}
+  .bulk-progress{font-size:11.5px;color:var(--muted);margin-top:3px;}
+  .notify-btn:disabled{opacity:.55;cursor:not-allowed;}
+  .hist-badges{display:flex;flex-wrap:wrap;gap:4px;margin-top:5px;}
+  .hist-badge{font-size:10.5px;font-weight:700;padding:2px 7px;border-radius:5px;border:1px solid transparent;white-space:nowrap;}
+  .hist-sp-active{background:var(--danger-bg);color:var(--danger);border-color:var(--danger-line);}
+  .hist-sp-past{background:#fdf3e2;color:#8a5a06;border-color:#f2ddac;}
+  .hist-open{background:#fff4e5;color:#b45309;border-color:#fcd9a8;}
+  .hist-count{background:#eef2f7;color:var(--ink-soft);border-color:#dbe2ec;}
   .inline-note:focus{outline:none;border-color:var(--brand);background:#fff;}
   .sp-tag{display:inline-block;font-size:11px;font-weight:700;padding:4px 10px;border-radius:6px;background:#F4F5F9;color:var(--ink-soft);white-space:nowrap;}
 
@@ -448,7 +460,15 @@ function findAccessByLabel(label, cabang){
 const MITRA_POSISI = ["Dokter","Perawat","Okupasi Terapi","Terapis Wicara"];
 function isMitra(posisi){ return MITRA_POSISI.indexOf((posisi||"").trim()) >= 0; }
 
-function resolveAtasan(posisi, divisi, penempatan){
+// Posisi yang SAAT INI ikut program coaching/PIP (keputusan HR, 30 Des 2026):
+//   Physiotherapist  -> Leader Physiotherapist cabangnya (belum ada leader -> Head of Physiotherapist)
+//   Front Office & Cleaning Service -> Branch Coordinator cabangnya (belum ada BC -> Area Manager)
+// MasterKaryawan tetap berisi SEMUA karyawan. Untuk membuka coaching ke posisi lain
+// nanti (mis. Guest Relation Officer), cukup tambahkan nama posisinya ke daftar ini.
+const COACHING_POSISI = ["Physiotherapist","Front Office","Cleaning Service"];
+function isCoachingPosisi(posisi){ return COACHING_POSISI.indexOf((posisi||"").trim()) >= 0; }
+
+function resolveAtasan(posisi, divisi, penempatan, namaKaryawan){
   posisi = (posisi||"").trim();
   divisi = (divisi||"").trim();
   penempatan = (penempatan||"").trim();
@@ -459,11 +479,17 @@ function resolveAtasan(posisi, divisi, penempatan){
   // Atasan spesifik per cabang: kalau tidak ketemu di AccessConfig, JANGAN lompat
   // ke Head of Department — kembalikan null supaya kelihatan ada data yang kurang.
   if(posisi === "Physiotherapist"){
-    return findAccessByLabel("Leader Physiotherapist", penempatan);
+    const leader = findAccessByLabel("Leader Physiotherapist", penempatan);
+    // Cabang tanpa leader fisio (mis. Kuningan) -> di-pool ke Head of Physiotherapist.
+    if(!leader) return findAccessByLabel("Head of Physiotherapist");
+    // Fisio yang sendiri jadi leader cabangnya (title masih staff) -> naik ke Head of Physiotherapist,
+    // supaya tidak jadi atasan untuk dirinya sendiri.
+    if(namaKaryawan && norm(leader.name) === norm(namaKaryawan)) return findAccessByLabel("Head of Physiotherapist");
+    return leader;
   }
-  // Front Office / Cleaning Service / Security -> Branch Coordinator cabangnya.
+  // Front Office / Guest Relation Officer / Cleaning Service / Security -> Branch Coordinator cabangnya.
   // Cabang tanpa BC (termasuk Penempatan "Office") -> langsung ke Area Manager.
-  if(posisi === "Front Office" || posisi === "Cleaning Service" || posisi === "Security"){
+  if(posisi === "Front Office" || posisi === "Guest Relation Officer" || posisi === "Cleaning Service" || posisi === "Security"){
     return findAccessByLabel("Branch Coordinator", penempatan) || findAccessByLabel("Area Manager");
   }
   if(posisi === "Customer Service"){
@@ -585,8 +611,9 @@ function setupEmployeeAutocomplete(nameId, cfg){
     return EMPLOYEES.filter(e => {
       if(!e.n.toLowerCase().includes(q)) return false;
       if(isMitra(e.j)) return false;                       // mitra tidak ikut program
+      if(!isCoachingPosisi(e.j)) return false;             // saat ini hanya Fisio, FO, Cleaning Service
       if(state.role === "atasan" && state.atasanName){     // atasan hanya boleh memilih bawahan langsungnya
-        const at = resolveAtasan(e.j, e.d, e.p);
+        const at = resolveAtasan(e.j, e.d, e.p, e.n);
         return !!at && norm(at.name) === norm(state.atasanName);
       }
       return true;
@@ -1285,7 +1312,7 @@ function renderPhasePage(view){
   if(SP_FASE_BY_VIEW[view]) return bar + renderSPSection(sortRecs(view, recs), editable);
   if(view === "overall-evaluation") return bar + renderOverallEvaluationSection(sortRecs(view, recs), editable);
   if(view === "teguran-lisan") return bar + renderStatsGeneric(recs, view) + renderTwoBlocks(view, recs, sub => renderTeguranLisanSection(sub, editable));
-  return bar + renderStatsGeneric(recs, view) + renderTwoBlocks(view, recs, sub => editable ? renderCoachingSection(sub) : renderCoachingLeaderView(sub));
+  return bar + renderStatsGeneric(recs, view) + (editable ? renderBulkNotifyBar(recs) : "") + renderTwoBlocks(view, recs, sub => editable ? renderCoachingSection(sub) : renderCoachingLeaderView(sub));
 }
 
 function statusBadge(status){
@@ -1336,7 +1363,7 @@ function renderCoachingSection(records){
     <tr>
       <td class="cell-muted">${i+1}</td>
       <td class="font-medium">${esc(r.namaAtasan)}<div class="cell-sub">${esc(r.jabatan)}</div></td>
-      <td class="font-medium">${esc(r.namaKaryawan)}<div class="cell-sub">${esc(r.posisiKaryawan)}</div></td>
+      <td class="font-medium">${esc(r.namaKaryawan)}<div class="cell-sub">${esc(r.posisiKaryawan)}</div>${historyBadges(r)}</td>
       <td>${esc(r.penempatan)}</td>
       <td style="max-width:200px;white-space:normal;">${esc(r.perihal) || '<span class="cell-muted">&mdash;</span>'}</td>
       <td>${fmtRange(r.periodeMulai, r.periodeSelesai)}</td>
@@ -1720,6 +1747,137 @@ async function sendLeaderNotification(id, btnEl){
   render();
 }
 
+/* =========================================================================
+   KIRIM NOTIFIKASI MASSAL (HR)
+   Tombol "Kirim Semua Notifikasi" di atas tabel Coaching. Mengirim ke semua
+   kasus yang tampil (mengikuti filter aktif), belum selesai, dan BELUM pernah
+   dinotifikasi. Tombol per baris (Kirim Notifikasi / Kirim Ulang) tetap ada.
+   Memakai action backend yang sama ("notifyLeader"), satu email per kasus.
+   ========================================================================= */
+async function notifyLeaderCore(r){
+  const atasanAccess = accessConfigByName(r.namaAtasan);
+  if(!atasanAccess || !atasanAccess.email) return { ok:false, error:"email atasan tidak ditemukan di AccessConfig" };
+  if(SHEETS_API_URL){
+    const res = await postToSheets("notifyLeader", {
+      id: r.id, idToken: state.googleIdToken,
+      data: { ...recordToPayload(r), atasanEmail: atasanAccess.email }
+    });
+    if(!res || res.error) return { ok:false, error: (res && res.error) ? res.error : "tidak ada respons dari server" };
+  }
+  r.notifSentAt = new Date().toISOString();
+  return { ok:true };
+}
+
+let BULK_NOTIFY_IDS = [];
+function renderBulkNotifyBar(recs){
+  const cand = recs.filter(r => r.status !== "complete" && !r.notifSentAt);
+  BULK_NOTIFY_IDS = cand.map(r => r.id);
+  if(!cand.length){
+    return `<div class="card bulk-bar"><div class="bulk-info">${ic.check || '&#10003;'} Semua kasus yang tampil sudah dinotifikasi atau sudah selesai.</div></div>`;
+  }
+  const noEmail = cand.filter(r => !(accessConfigByName(r.namaAtasan) || {}).email).length;
+  const ready = cand.length - noEmail;
+  const busy = !!state.bulkNotifying;
+  return `<div class="card bulk-bar">
+    <div class="bulk-info"><b>${cand.length}</b> kasus belum selesai &amp; belum dinotifikasi${noEmail ? ` &middot; <span style="color:var(--danger);font-weight:700;">${noEmail} tanpa email atasan (akan dilewati)</span>` : ""}
+      <div class="bulk-progress" id="bulkNotifyProgress">${busy ? "Sedang mengirim..." : "Mengikuti filter yang sedang aktif. Tombol per baris tetap bisa dipakai."}</div></div>
+    <button class="notify-btn" id="bulkNotifyBtn" onclick="sendAllLeaderNotifications()" ${busy || !ready ? "disabled" : ""}>${ic.mail || '&#9993;'} Kirim Semua Notifikasi (${ready})</button>
+  </div>`;
+}
+
+async function sendAllLeaderNotifications(){
+  if(state.bulkNotifying) return;
+  const list = BULK_NOTIFY_IDS
+    .map(id => STORAGE.records.find(x => x.id === id))
+    .filter(r => r && r.status !== "complete" && !r.notifSentAt);
+  const siap = list.filter(r => (accessConfigByName(r.namaAtasan) || {}).email);
+  const lewat = list.filter(r => !siap.includes(r));
+  if(!siap.length){ alert("Tidak ada kasus yang bisa dikirim. Cek email atasan di sheet AccessConfig."); return; }
+  const jmlAtasan = new Set(siap.map(r => r.namaAtasan)).size;
+  const ok = confirm(
+    `Kirim notifikasi email untuk ${siap.length} karyawan ke ${jmlAtasan} atasan?` +
+    (lewat.length ? `\n\n${lewat.length} karyawan dilewati karena email atasannya tidak ada di AccessConfig.` : "") +
+    `\n\nSetiap karyawan dikirim sebagai 1 email terpisah. Jangan tutup halaman ini sampai selesai.`
+  );
+  if(!ok) return;
+
+  state.bulkNotifying = true;
+  const btn = document.getElementById("bulkNotifyBtn");
+  if(btn) btn.disabled = true;
+  const progress = () => document.getElementById("bulkNotifyProgress");
+  let terkirim = 0;
+  const gagal = [];
+  for(let i = 0; i < siap.length; i++){
+    const r = siap[i];
+    if(progress()) progress().textContent = `Mengirim ${i+1} dari ${siap.length}: ${r.namaKaryawan} \u2192 ${r.namaAtasan}`;
+    const res = await notifyLeaderCore(r);
+    if(res.ok) terkirim++;
+    else gagal.push(`${r.namaKaryawan} \u2192 ${r.namaAtasan}: ${res.error}`);
+    await new Promise(done => setTimeout(done, 1200)); // jeda supaya Apps Script tidak kewalahan
+  }
+  state.bulkNotifying = false;
+  render();
+
+  let msg = `Selesai. ${terkirim} dari ${siap.length} notifikasi terkirim.`;
+  if(gagal.length) msg += `\n\nGagal (${gagal.length}), bisa dicoba lagi lewat tombol per baris:\n- ` + gagal.join("\n- ");
+  if(lewat.length) msg += `\n\nDilewati karena email atasan tidak ada (${lewat.length}):\n- ` +
+    lewat.map(r => `${r.namaKaryawan} \u2192 ${r.namaAtasan || "(atasan kosong)"}`).join("\n- ");
+  alert(msg);
+}
+window.addEventListener("beforeunload", (e) => {
+  if(state.bulkNotifying){ e.preventDefault(); e.returnValue = ""; }
+});
+
+/* =========================================================================
+   LABEL RIWAYAT KARYAWAN (HR, halaman Coaching)
+   Menandai karyawan yang sudah pernah punya kasus lain: SP yang masih berlaku,
+   SP/Teguran yang pernah didapat, kasus lain yang belum selesai, dan berapa
+   bulan berbeda ia masuk evaluasi. Dihitung dari data MasterData yang sudah
+   dimuat. SP_VALID_MONTHS harus sama dengan sel B3 di sheet "Cek Pengulangan".
+   ========================================================================= */
+const SP_VALID_MONTHS = 6;
+const isoDay = (d) => (d || "").toString().slice(0, 10);
+function addMonthsISO(iso, m){
+  if(!iso) return null;
+  const d = new Date(isoDay(iso) + "T00:00:00");
+  if(isNaN(d)) return null;
+  d.setMonth(d.getMonth() + m);
+  return d.getFullYear() + "-" + String(d.getMonth()+1).padStart(2,"0") + "-" + String(d.getDate()).padStart(2,"0");
+}
+function fmtMonthYear(iso){
+  const d = new Date(isoDay(iso) + "T00:00:00");
+  return isNaN(d) ? "-" : d.toLocaleDateString("id-ID", { month:"short", year:"numeric" });
+}
+function historyBadges(r){
+  const key = norm(r.namaKaryawan);
+  if(!key) return "";
+  const others = STORAGE.records.filter(x => x.id !== r.id && norm(x.namaKaryawan) === key);
+  if(!others.length) return "";
+  const out = [];
+  const sps = others.filter(x => /^Surat Peringatan/.test(x.fase || ""))
+    .sort((a, b) => isoDay(b.periodeMulai).localeCompare(isoDay(a.periodeMulai)));
+  if(sps.length){
+    const sp = sps[0];
+    const label = sp.fase.replace("Surat Peringatan", "SP");
+    const until = addMonthsISO(sp.periodeMulai, SP_VALID_MONTHS);
+    if(until && until >= todayISO()){
+      out.push(`<span class="hist-badge hist-sp-active" title="${esc(sp.fase)} mulai ${fmtDate(isoDay(sp.periodeMulai))}">${esc(label)} aktif s/d ${fmtDate(until)}</span>`);
+    } else {
+      out.push(`<span class="hist-badge hist-sp-past" title="Masa berlaku SP sudah lewat">Pernah ${esc(label)} (${fmtMonthYear(sp.periodeMulai)})</span>`);
+    }
+  } else {
+    const teg = others.find(x => x.fase === "Teguran Lisan" || x.fase === "Surat Teguran");
+    if(teg) out.push(`<span class="hist-badge hist-sp-past">Pernah ${esc(teg.fase)} (${fmtMonthYear(teg.periodeMulai)})</span>`);
+  }
+  const open = others.filter(x => x.status !== "complete").length;
+  if(open) out.push(`<span class="hist-badge hist-open">${open} kasus lain belum selesai</span>`);
+  const bulan = new Set([r, ...others].map(x => isoDay(x.periodeMulai).slice(0, 7)).filter(Boolean)).size;
+  out.push(bulan >= 2
+    ? `<span class="hist-badge hist-count" title="Total ${others.length + 1} kasus">Masuk evaluasi ${bulan} bulan</span>`
+    : `<span class="hist-badge hist-count">${others.length + 1} kasus di bulan yang sama</span>`);
+  return `<div class="hist-badges">${out.join("")}</div>`;
+}
+
 function todayISO(){
   return new Date().toISOString().slice(0,10);
 }
@@ -1888,7 +2046,8 @@ function refreshPhaseAtasanField(){
   const posisi = document.getElementById("pm_posisiKaryawan").value;
   const divisi = document.getElementById("pm_divisiKaryawan").value;
   const penempatan = document.getElementById("pm_penempatan").value;
-  const match = resolveAtasan(posisi, divisi, penempatan);
+  const namaKar = (document.getElementById("pm_namaKaryawan") || {}).value || "";
+  const match = resolveAtasan(posisi, divisi, penempatan, namaKar);
   const input = document.getElementById("pm_namaAtasan");
   const jabatan = document.getElementById("pm_jabatan");
   const divisiEl = document.getElementById("pm_divisi");
@@ -2281,7 +2440,8 @@ function refreshAtasanField(){
   const jabatan = document.getElementById("m_jabatan");
   const divisiEl = document.getElementById("m_divisi");
 
-  const match = resolveAtasan(posisi, divisi, penempatan);
+  const namaKar = (document.getElementById("m_namaKaryawan") || {}).value || "";
+  const match = resolveAtasan(posisi, divisi, penempatan, namaKar);
   if(match){
     input.value = match.name;
     input.style.display = "";
